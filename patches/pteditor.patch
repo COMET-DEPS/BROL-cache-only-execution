@@ -1,0 +1,132 @@
+diff --git a/module/pteditor.c b/module/pteditor.c
+index 856d627..118e6c6 100644
+--- a/module/pteditor.c
++++ b/module/pteditor.c
+@@ -71,15 +71,15 @@ static inline pteval_t native_pte_val(pte_t pte)
+   return pte_val(pte);
+ }
+ 
+-static inline int pud_large(pud_t pud) {
+-#ifdef __PAGETABLE_PMD_FOLDED 
++static inline int pud_leaf(pud_t pud) {
++#ifdef __PAGETABLE_PMD_FOLDED
+     return pud_val(pud) && !(pud_val(pud) & PUD_TABLE_BIT);
+ #else
+     return 0;
+ #endif
+ }
+ 
+-static inline int pmd_large(pmd_t pmd) {
++static inline int pmd_leaf(pmd_t pmd) {
+ #ifdef __PAGETABLE_PMD_FOLDED
+     return pmd_val(pmd) && !(pmd_val(pmd) & PMD_TABLE_BIT)
+ #else
+@@ -160,8 +160,8 @@ _invalidate_tlb(void *addr) {
+   unsigned long cr4;
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 2, 98)
+-#if defined(X86_FEATURE_INVPCID_SINGLE) && defined(INVPCID_TYPE_INDIV_ADDR)
+-  if (cpu_feature_enabled(X86_FEATURE_INVPCID_SINGLE)) {
++#if defined(X86_FEATURE_INVPCID) && defined(INVPCID_TYPE_INDIV_ADDR)
++  if (cpu_feature_enabled(X86_FEATURE_INVPCID)) {
+     for(pcid = 0; pcid < 4096; pcid++) {
+       invpcid_flush_one(pcid, (long unsigned int) addr);
+     }
+@@ -325,7 +325,7 @@ static int resolve_vm(size_t addr, vm_t* entry, int lock) {
+ 
+   /* Get offset of PMD (page middle directory) */
+   entry->pmd = pmd_offset(entry->pud, addr);
+-  if (pmd_none(*(entry->pmd)) || pud_large(*(entry->pud))) {
++  if (pmd_none(*(entry->pmd)) || pud_leaf(*(entry->pud))) {
+     entry->pmd = NULL;
+     goto error_out;
+   }
+@@ -337,7 +337,7 @@ static int resolve_vm(size_t addr, vm_t* entry, int lock) {
+ #else
+   entry->pte = pte_offset_kernel(entry->pmd, addr);
+ #endif
+-  if (entry->pte == NULL || pmd_large(*(entry->pmd))) {
++  if (entry->pte == NULL || pmd_leaf(*(entry->pmd))) {
+     entry->pte = NULL;
+     goto error_out;
+   }
+@@ -676,6 +676,28 @@ static int devmem_bypass(struct kretprobe_instance *p, struct pt_regs *regs) {
+ 
+ static struct kretprobe probe_devmem = {.handler = devmem_bypass, .maxactive = 20};
+ 
++//RUBEN
++#include <linux/seq_file.h>
++#define PROCFILE_MODULE "pt_module"
++static int module_show(struct seq_file* m, void* v) {
++  pr_info("Getting module code section info\n");
++  struct module_memory mod = THIS_MODULE->mem[MOD_TEXT];
++  //struct module_layout mod = THIS_MODULE->core_layout;
++  seq_printf(m, "0x%lx 0x%x\n", (unsigned long)mod.base, mod.size);
++  return 0;
++}
++
++static int module_open(struct inode* inode, struct file* file) {
++  return single_open(file, module_show, NULL);
++}
++static struct proc_dir_entry* module_procfile;
++static const struct proc_ops module_ops = {
++  .proc_open    = module_open,
++  .proc_read    = seq_read,
++  .proc_lseek   = seq_lseek,
++  .proc_release = single_release,
++};
++
+ static int __init pteditor_init(void) {
+   int r;
+ #if defined(__aarch64__)
+@@ -708,9 +730,9 @@ static int __init pteditor_init(void) {
+   }
+ #endif
+   invalidate_tlb = invalidate_tlb_kernel;
+-  
++
+ #if defined(__i386__) || defined(__x86_64__)
+-  if (!cpu_feature_enabled(X86_FEATURE_INVPCID_SINGLE)) {
++  if (!cpu_feature_enabled(X86_FEATURE_INVPCID)) {
+     native_write_cr4_func = (void *) kallsyms_lookup_name("native_write_cr4");
+     if(!native_write_cr4_func) {
+         pr_alert("Could not retrieve native_write_cr4 function\n");
+@@ -761,6 +783,17 @@ static int __init pteditor_init(void) {
+   }
+   pr_info("Loaded.\n");
+ 
++  //RUBEN
++  module_procfile =
++    proc_create(PROCFILE_MODULE, 0400, NULL, &module_ops);
++  if (!module_procfile) {
++    proc_remove(module_procfile);
++    pr_err("[Could not initialize /proc/%s\n", PROCFILE_MODULE);
++    return -ENODEV;
++  }
++
++  pr_info("Successfully created /proc/%s\n", PROCFILE_MODULE);
++
+   return 0;
+ }
+ 
+@@ -774,6 +807,10 @@ static void __exit pteditor_exit(void) {
+     remove_proc_entry("umem", NULL);
+   }
+   pr_info("Removed.\n");
++
++  //RUBEN
++  proc_remove(module_procfile);
++  pr_info("Successfully removed /proc/%s\n", PROCFILE_MODULE);
+ }
+ 
+ module_init(pteditor_init);
+diff --git a/ptedit.h b/ptedit.h
+index 6b59c3f..f60412f 100644
+--- a/ptedit.h
++++ b/ptedit.h
+@@ -1,4 +1,5 @@
+ /** @file */
++#include <stddef.h>
+ 
+ #ifndef _PTEDITOR_H_
+ #define _PTEDITOR_H_

@@ -1,0 +1,209 @@
+diff --git a/arch/arm/include/asm/arch-sunxi/dram.h b/arch/arm/include/asm/arch-sunxi/dram.h
+index 9d21b492418..372e8e2a37a 100644
+--- a/arch/arm/include/asm/arch-sunxi/dram.h
++++ b/arch/arm/include/asm/arch-sunxi/dram.h
+@@ -37,7 +37,7 @@
+ #include <asm/arch/dram_sun4i.h>
+ #endif
+ 
+-unsigned long sunxi_dram_init(void);
++phys_size_t sunxi_dram_init(void);
+ void mctl_await_completion(u32 *reg, u32 mask, u32 val);
+ bool mctl_mem_matches(u32 offset);
+ bool mctl_mem_matches_base(u32 offset, ulong base);
+diff --git a/arch/arm/mach-sunxi/Kconfig b/arch/arm/mach-sunxi/Kconfig
+index ba1b1541437..90cbc1e339a 100644
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -1,5 +1,23 @@
+ if ARCH_SUNXI
+ 
++# //RUBEN
++# To use 64 bit integers while doing size calculation bcs the 4GiB size is to
++# large for 32 bit integers
++config PHYS_64BIT
++  bool
++  default y
++  # implies CONFIG_FDT_64BIT=y
++# Using UEFI gives problem
++config EFI_LOADER
++  bool
++  default n
++# The size of the real memory region
++config REAL_SIZE
++  hex
++  default 0x80000000 # 2GiB
++
++
++
+ config IDENT_STRING
+ 	default " Allwinner Technology"
+ 
+@@ -262,7 +280,9 @@ config MACH_SUNXI_H3_H5
+ # TODO: try out A80's 8GiB DRAM space
+ config SUNXI_DRAM_MAX_SIZE
+ 	hex
+-	default 0x100000000 if MACH_SUN50I_H616
++  # //RUBEN
++  # Raise the max allowed memory for our board
++	default 0x100000000 if MACH_SUN50I_H616 || MACH_SUN8I_R40
+ 	default 0xC0000000 if MACH_SUN50I || MACH_SUN50I_H5 || MACH_SUN50I_H6
+ 	default 0x80000000
+ 
+diff --git a/arch/arm/mach-sunxi/dram_sunxi_dw.c b/arch/arm/mach-sunxi/dram_sunxi_dw.c
+index 4ed295909ce..fbc97b65205 100644
+--- a/arch/arm/mach-sunxi/dram_sunxi_dw.c
++++ b/arch/arm/mach-sunxi/dram_sunxi_dw.c
+@@ -679,9 +679,9 @@ static void mctl_auto_detect_dram_size_rank(uint16_t socid, struct dram_para *pa
+ 			break;
+ }
+ 
+-static unsigned long mctl_calc_rank_size(struct rank_para *rank)
++static phys_size_t mctl_calc_rank_size(struct rank_para *rank)
+ {
+-	return (1UL << (rank->row_bits + rank->bank_bits)) * rank->page_size;
++	return (1ULL << (rank->row_bits + rank->bank_bits)) * rank->page_size;
+ }
+ 
+ /*
+@@ -822,14 +822,14 @@ static void mctl_auto_detect_dram_size(uint16_t socid, struct dram_para *para)
+ 	   3,  3,  3,  3,  3,  3,  3,  3,			\
+ 	   3,  3,  3,  3,  2,  0,  0      }
+ 
+-unsigned long sunxi_dram_init(void)
++phys_size_t sunxi_dram_init(void)
+ {
+ 	struct sunxi_mctl_com_reg * const mctl_com =
+ 			(struct sunxi_mctl_com_reg *)SUNXI_DRAM_COM_BASE;
+ 	struct sunxi_mctl_ctl_reg * const mctl_ctl =
+ 			(struct sunxi_mctl_ctl_reg *)SUNXI_DRAM_CTL0_BASE;
+ 
+-	unsigned long size;
++	phys_size_t size;
+ 
+ 	struct dram_para para = {
+ 		.dual_rank = 1,
+@@ -918,6 +918,20 @@ unsigned long sunxi_dram_init(void)
+ 	}
+ 
+ 	mctl_auto_detect_dram_size(socid, &para);
++
++  //RUBEN
++  //Add a ghost region by increasing the row bits (just like badram) Since the
++  //MS row bits are derived from the MS phys addr bits (apparently, likely,
++  //like on Intel systems), we can simply reserve the top part of the phys mem
++  //space to prevent the system from using the ghost memory
++  para.ranks[0].row_bits++;
++  //Adding a ghost rank also adds a ghost region but it will be insufficient to
++  //reserve only the top region of the phys addr space given that the rank bits
++  //are derived from different parts of the phys addr according to an unknown
++  //rank function
++  //It results in a kernel panic at boot
++  //para.dual_rank = 1;
++
+ 	mctl_set_cr(socid, &para);
+ 
+ 	size = mctl_calc_rank_size(&para.ranks[0]);
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+index c7a2205ed61..1415811e3ba 100644
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -274,7 +274,7 @@ int dram_init(void)
+ 		gd->ram_size = get_ram_size((long *)PHYS_SDRAM_0,
+ 					    PHYS_SDRAM_0_SIZE);
+ 	else
+-		gd->ram_size = (phys_addr_t)spl->dram_size << 20;
++		gd->ram_size = (phys_size_t)spl->dram_size << 20;
+ 
+ 	if (gd->ram_size > CONFIG_SUNXI_DRAM_MAX_SIZE)
+ 		gd->ram_size = CONFIG_SUNXI_DRAM_MAX_SIZE;
+@@ -533,7 +533,7 @@ int mmc_get_env_dev(void)
+ 
+ #ifdef CONFIG_XPL_BUILD
+ 
+-static void sunxi_spl_store_dram_size(phys_addr_t dram_size)
++static void sunxi_spl_store_dram_size(phys_size_t dram_size)
+ {
+ 	struct boot_file_head *spl = get_spl_header(SPL_DT_HEADER_VERSION);
+ 
+diff --git a/boot/fdt_support.c b/boot/fdt_support.c
+index 49efeec3681..aac868d41cc 100644
+--- a/boot/fdt_support.c
++++ b/boot/fdt_support.c
+@@ -516,6 +516,7 @@ static int fdt_pack_reg(const void *fdt, void *buf, u64 *address, u64 *size,
+  * used, this function is only updating the first memory node without removing
+  * others.
+  */
++int fdt_print(const char *pathp, char *prop, int depth);
+ int fdt_fixup_memory_banks(void *blob, u64 start[], u64 size[], int banks)
+ {
+ 	int err, nodeoffset;
+@@ -558,6 +559,13 @@ int fdt_fixup_memory_banks(void *blob, u64 start[], u64 size[], int banks)
+ 	if (!banks)
+ 		return 0;
+ 
++  //RUBEN
++  //Linux should get the whole memory region, including ghost memory
++  //The integers passed to linux are 32-bit and too small to contain the
++  //size value (4 GiB)
++  //Decrementing works but linux will drop the last page
++  size[0]--;
++
+ 	len = fdt_pack_reg(blob, tmp, start, size, banks);
+ 
+ 	err = fdt_setprop(blob, nodeoffset, "reg", tmp, len);
+@@ -566,6 +574,18 @@ int fdt_fixup_memory_banks(void *blob, u64 start[], u64 size[], int banks)
+ 				"reg", fdt_strerror(err));
+ 		return err;
+ 	}
++
++  //RUBEN
++  //Reserve the ghost memory in linux
++  struct fdt_memory fb = {
++    .start = start[0] + CONFIG_REAL_SIZE,
++    .end = start[0] + size[0] - 1, //inclusive apparently
++  };
++  uint32_t phandle;
++  fdtdec_add_reserved_memory(blob, "badram", &fb, NULL, 0, &phandle, 0);
++  fdt_print("/memory", NULL, 32);
++  fdt_print("/reserved-memory", NULL, 32);
++
+ 	return 0;
+ }
+ 
+diff --git a/cmd/fdt.c b/cmd/fdt.c
+index d16b141ce32..8bd2d3480b9 100644
+--- a/cmd/fdt.c
++++ b/cmd/fdt.c
+@@ -27,7 +27,7 @@
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+ static int fdt_parse_prop(char *const*newval, int count, char *data, int *len);
+-static int fdt_print(const char *pathp, char *prop, int depth);
++int fdt_print(const char *pathp, char *prop, int depth);
+ static int is_printable_string(const void *data, int len);
+ 
+ /*
+@@ -994,7 +994,7 @@ static void print_data(const void *data, int len)
+  * Recursively print (a portion of) the working_fdt.  The depth parameter
+  * determines how deeply nested the fdt is printed.
+  */
+-static int fdt_print(const char *pathp, char *prop, int depth)
++int fdt_print(const char *pathp, char *prop, int depth)
+ {
+ 	static char tabs[MAX_LEVEL+1] =
+ 		"\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t"
+diff --git a/common/board_f.c b/common/board_f.c
+index 99616fdac80..a021b6367e7 100644
+--- a/common/board_f.c
++++ b/common/board_f.c
+@@ -374,6 +374,9 @@ static int setup_dest_addr(void)
+ #endif
+ 	gd->ram_top = gd->ram_base + get_effective_memsize();
+ 	gd->ram_top = board_get_usable_ram_top(gd->mon_len);
++  //RUBEN
++  //Prevent u-boot from using the ghost memory
++  gd->ram_top = gd->ram_base + CONFIG_REAL_SIZE;
+ 	gd->relocaddr = gd->ram_top;
+ 	debug("Ram top: %08llX\n", (unsigned long long)gd->ram_top);
+ 

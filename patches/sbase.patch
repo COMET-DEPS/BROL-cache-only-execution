@@ -1,0 +1,17 @@
+diff --git a/libutil/fshut.c b/libutil/fshut.c
+index e596f07..8ae407a 100644
+--- a/libutil/fshut.c
++++ b/libutil/fshut.c
+@@ -7,6 +7,12 @@
+ int
+ fshut(FILE *fp, const char *fname)
+ {
++	//RUBEN
++	//Keep stdin, stdout, and stderr open
++	int fd = fileno(fp);
++	if (fd == -1) return -1;
++	if (fd == 0 || fd == 1 || fd == 2) return 0;
++
+ 	int ret = 0;
+ 
+ 	/* fflush() is undefined for input streams by ISO C,

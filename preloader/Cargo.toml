@@ -1,0 +1,64 @@
+[package]
+name = "preloader"
+version = "0.1.0"
+authors = ["Ruben Mechelinck <ruben.mechelinck@kuleuven.be>"]
+edition = "2021"
+
+[features]
+default = ["pae"]
+pae = [] #doesnt matter when compiling for x86_64
+perfcnt = []
+
+# [build-dependencies]
+# cc = "1.2.35"
+# bindgen = "0.72.1"
+
+[dependencies]
+# nix = {version = "0.30.1", features=["signal", "ioctl"]}
+nix = "0.22.1"
+log = "0.4.21"
+env_logger = "0.11.3"
+byteorder = "1.5.0"
+elf = "0.7.4"
+libc = "0.2.153"
+colored = "2.1.0"
+# rand = "0.8.5"
+sscanf = "0.4.2"
+rangemap = "1.5.1"
+cfg-if = "1.0.3"
+# btree-range-map = "0.7.2"
+# ctrlc = "3.2.1"
+mmap = { path = "external/rust-mmap" }
+# libloading = "0.7.0"
+hostname = "0.3.1"
+lazy_static = "1.5.0"
+# chrono = "0.4.23"
+regex = "1.7.1"
+# capstone = "0.11.0"
+#plotlib = "0.5.1"
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+dlopen-rs = "0.7.3" #No dlopen-rs on arm
+dynasmrt = "2.0.0" #No dynasm-rs on arm
+perfcnt = { path = "external/rust-perfcnt" }
+x86 = {version = "0.49.0", features=["performance-counter"]} # version tight to perfcnt
+
+
+#x86 target binaries
+[[bin]]
+name = "brol_instruction_loader"
+path = "src/instr_loader.rs"
+
+[[bin]]
+name = "brol_binary_loader"
+path = "src/binary_loader.rs"
+
+[[bin]]
+name = "brol_x86_tests_loader"
+path = "src/x86_tests_loader.rs"
+
+#ARM target binary
+# [[bin]]
+# name = "brol_arm_tests_loader"
+# path = "src/arm_tests_loader.rs"
+
